@@ -22,6 +22,8 @@ int BdecBidecompose(DdManager *dd, DdNode *B, BdecResult *r,
     if (B == Cudd_ReadOne(dd)) return 0;
     int supsz = Cudd_SupportSize(dd, B);
     if (supsz <= o->max_support) return Bdec_ResultAdd(r, B, 2);
+    /* depth cap = exactness-safe quality fallback; deep unbalanced split
+       chains land in residual rather than recursing unboundedly */
     if (depth > BDEC_MAX_DEPTH) return push_residual(dd, B, r);
 
     BdecGraph *g = BdecGraphBuild(dd, B, o->max_cubes);
@@ -90,15 +92,21 @@ int BdecBidecompose(DdManager *dd, DdNode *B, BdecResult *r,
             break;
         }
         DdNode *conj = Cudd_bddAnd(dd, FA, FB);
-        if (conj) Cudd_Ref(conj);
+        if (!conj) {                /* memout: stop growing against a
+                                       degraded CUDD, fall back to residual */
+            Cudd_RecursiveDeref(dd, FA);
+            Cudd_RecursiveDeref(dd, FB);
+            break;
+        }
+        Cudd_Ref(conj);
         int exact = (conj == B);
-        if (conj) Cudd_RecursiveDeref(dd, conj);
+        Cudd_RecursiveDeref(dd, conj);
         if (exact) {
             /* FA keeps X_A ∪ X_C, strictly smaller support than B
                (k>=2 means X_B nonempty), so the recursion terminates;
                BDEC_MAX_DEPTH is only a backstop. */
             int e1 = BdecBidecompose(dd, FA, r, o, depth + 1);
-            int e2 = BdecBidecompose(dd, FB, r, o, depth + 1);
+            int e2 = e1 == 0 ? BdecBidecompose(dd, FB, r, o, depth + 1) : 0;
             Cudd_RecursiveDeref(dd, FA);
             Cudd_RecursiveDeref(dd, FB);
             done = 1;
