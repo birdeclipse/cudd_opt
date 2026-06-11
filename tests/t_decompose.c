@@ -1,25 +1,6 @@
 #include "t_util.h"
 #include "bdec.h"
 
-/* exactly-one over v[0..n) */
-static DdNode *onehot(DdManager *dd, DdNode **v, int n) {
-    DdNode *any = Cudd_ReadLogicZero(dd); Cudd_Ref(any);
-    DdNode *amo = Cudd_ReadOne(dd); Cudd_Ref(amo);
-    for (int i = 0; i < n; i++) {
-        DdNode *t = Cudd_bddOr(dd, any, v[i]); Cudd_Ref(t);
-        Cudd_RecursiveDeref(dd, any); any = t;
-        for (int j = i + 1; j < n; j++) {
-            DdNode *nand = Cudd_bddNand(dd, v[i], v[j]); Cudd_Ref(nand);
-            DdNode *t2 = Cudd_bddAnd(dd, amo, nand); Cudd_Ref(t2);
-            Cudd_RecursiveDeref(dd, amo); Cudd_RecursiveDeref(dd, nand);
-            amo = t2;
-        }
-    }
-    DdNode *res = Cudd_bddAnd(dd, any, amo); Cudd_Ref(res);
-    Cudd_RecursiveDeref(dd, any); Cudd_RecursiveDeref(dd, amo);
-    return res;
-}
-
 int main(void) {
     DdManager *dd = Cudd_Init(0, 0, CUDD_UNIQUE_SLOTS, CUDD_CACHE_SLOTS, 0);
     /* Case 1 — structured constraint mimicking real use:
@@ -27,11 +8,11 @@ int main(void) {
        Phase 0 peels: r (CONST), a<->b (EQ), c^e (NEQ), and one onehot
        var as a Skolem DEF (s0 <-> !s1!s2!s3, support 4). The remainder
        amo(s1..s3) & (p->q) has a complete cube-co-occurrence graph
-       (every BDD path sets vars of both blocks non-dash), so neither
-       phase-1 split nor phase-2 cut growth can separate it: it lands
-       in the residual BY DESIGN (heuristic graph density, cf. t_dsd
-       part 2). We therefore assert exactness + leaf bounds, not
-       residual==NULL. */
+       (every BDD path sets vars of both blocks non-dash), so the
+       component split can't separate it — but the order-boundary
+       split cuts it exactly between s3 and p into amo(s1..s3) and
+       (p->q) leaves. We assert exactness + leaf bounds here; the
+       boundary-split shape itself is pinned in t_bidec case 4. */
     DdNode *s[4];
     for (int i = 0; i < 4; i++) s[i] = Cudd_bddIthVar(dd, i);
     DdNode *a = Cudd_bddIthVar(dd, 4), *b = Cudd_bddIthVar(dd, 5);

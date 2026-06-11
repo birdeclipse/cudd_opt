@@ -17,6 +17,21 @@ static int push_residual(DdManager *dd, DdNode *B, BdecResult *r) {
     return rc;
 }
 
+/* Recurse into split parts; derefs each part and frees the array.
+   Later children gated on earlier success (don't keep mutating r
+   after an unrecoverable failure — caller discards r anyway). */
+static int recurse_parts(DdManager *dd, DdNode **parts, int np,
+                         BdecResult *r, const BdecOptions *o, int depth) {
+    int err = 0;
+    for (int i = 0; i < np; i++) {
+        if (!err && BdecBidecompose(dd, parts[i], r, o, depth + 1) != 0)
+            err = 1;
+        Cudd_RecursiveDeref(dd, parts[i]);
+    }
+    free(parts);
+    return err ? -1 : 0;
+}
+
 int BdecBidecompose(DdManager *dd, DdNode *B, BdecResult *r,
                     const BdecOptions *o, int depth) {
     if (B == Cudd_ReadOne(dd)) return 0;
@@ -35,14 +50,19 @@ int BdecBidecompose(DdManager *dd, DdNode *B, BdecResult *r,
     if (rc < 0) { BdecGraphFree(g); return push_residual(dd, B, r); }
     if (rc >= 2) {
         BdecGraphFree(g);
-        int err = 0;
-        for (int i = 0; i < np; i++) {
-            if (!err && BdecBidecompose(dd, parts[i], r, o, depth + 1) != 0)
-                err = 1;
-            Cudd_RecursiveDeref(dd, parts[i]);
-        }
-        free(parts);
-        return err ? -1 : 0;
+        return recurse_parts(dd, parts, np, r, o, depth);
+    }
+
+    /* phase 1b: order-boundary exact split — heuristic-free. The cube
+       graph is near-complete across truly independent blocks (every
+       BDD path sets vars of all blocks non-dash), so the component
+       split above can miss them; a cut at a BDD-order boundary still
+       finds any block boundary aligned with the variable order. */
+    rc = BdecOrderBoundarySplit(dd, B, &parts, &np);
+    if (rc < 0) { BdecGraphFree(g); return push_residual(dd, B, r); }
+    if (rc >= 2) {
+        BdecGraphFree(g);
+        return recurse_parts(dd, parts, np, r, o, depth);
     }
 
     /* phase 2: grow shared set X_C until the remaining active graph

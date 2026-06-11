@@ -54,9 +54,38 @@ int main(void) {
     for (int i = 0; i < r3->n; i++)
         CHECK(Cudd_SupportSize(dd, r3->c[i].bdd) <= o3.max_support);
 
+    /* Case 4 — two independent onehot blocks: every BDD path of F4
+       sets all 8 vars non-dash, so the cube graph is complete and
+       neither the component split nor cut growth can separate the
+       blocks. The order-boundary split must find the exact cut
+       between s3 and u4: leaves are exactly the two onehots.
+       Tested via BdecBidecompose directly — the Bdec_Decompose
+       pipeline would first peel a Skolem DEF per onehot, making the
+       shape depend on phase 0. */
+    DdNode *sv[4], *uv[4];
+    for (int i = 0; i < 4; i++) {
+        sv[i] = Cudd_bddIthVar(dd, i);
+        uv[i] = Cudd_bddIthVar(dd, 4 + i);
+    }
+    DdNode *oh1 = onehot(dd, sv, 4); CHECK(oh1);
+    DdNode *oh2 = onehot(dd, uv, 4); CHECK(oh2);
+    DdNode *F4 = Cudd_bddAnd(dd, oh1, oh2); CHECK(F4); Cudd_Ref(F4);
+    BdecOptions o4; Bdec_DefaultOptions(&o4);
+    o4.max_support = 4;            /* default max_shared */
+    BdecResult *r4 = Bdec_ResultNew(dd);
+    CHECK(BdecBidecompose(dd, F4, r4, &o4, 0) == 0);
+    CHECK(r4->n == 2 && r4->residual == NULL);
+    CHECK((r4->c[0].bdd == oh1 && r4->c[1].bdd == oh2) ||
+          (r4->c[0].bdd == oh2 && r4->c[1].bdd == oh1));
+    CHECK(Bdec_Verify(r4, F4) == 1);
+    for (int i = 0; i < r4->n; i++)
+        CHECK(Cudd_SupportSize(dd, r4->c[i].bdd) <= o4.max_support);
+    Cudd_RecursiveDeref(dd, oh1); Cudd_RecursiveDeref(dd, oh2);
+
     Bdec_ResultFree(r); Bdec_ResultFree(r2); Bdec_ResultFree(r3);
+    Bdec_ResultFree(r4);
     Cudd_RecursiveDeref(dd, F); Cudd_RecursiveDeref(dd, P);
-    Cudd_RecursiveDeref(dd, M);
+    Cudd_RecursiveDeref(dd, M); Cudd_RecursiveDeref(dd, F4);
     CHECK(Cudd_CheckZeroRef(dd) == 0);
     Cudd_Quit(dd);
     printf("ok\n");
