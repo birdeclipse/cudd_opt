@@ -1,4 +1,4 @@
-/* bdec CLI: decompose / check / gen-test.
+/* bdec CLI: decompose / check / gen-test / emit-sva / emit-smt2.
  *
  * Artifact layout (outdir, written by decompose):
  *   F.dddmp        canonical re-store of the input BDD (self-contained check)
@@ -10,6 +10,9 @@
  * Exit codes: 0 ok / 1 usage-or-io error / 2 not-exact (or check mismatch).
  */
 #include "bdec.h"
+#include "bdec_pattern.h"
+#include "bdec_smt2.h"
+#include "bdec_sva.h"
 #include "dddmp.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -198,18 +201,21 @@ static int cmd_decompose(int argc, char **argv) {
 }
 
 /* ---------------------------------------------------------------- */
-/* check <outdir>                                                   */
+/* shared artifact loader (check / emit-sva / emit-smt2)            */
 /* ---------------------------------------------------------------- */
 
-static int cmd_check(int argc, char **argv) {
-    if (argc != 1) die("usage: bdec check <outdir>");
-    const char *dir = argv[0];
-
-    /* FRESH manager on purpose: catches decompositions that only verify
-     * in the manager state they were produced in */
-    DdManager *dd = Cudd_Init(0, 0, CUDD_UNIQUE_SLOTS, CUDD_CACHE_SLOTS, 0);
-    if (!dd) die("Cudd_Init failed");
-
+/* Load F.dddmp plus every block listed in blocks.txt into a fresh
+ * BdecResult; dies (exit 1) on any IO/parse error. The residual line
+ * (filename "residual.dddmp") goes through Bdec_ResultSetResidual,
+ * not Bdec_ResultAdd: emitters treat the residual specially (SVA
+ * marks it with a comment), while for the conjunction check the
+ * distinction is irrelevant -- Bdec_Conjoin ANDs blocks and residual
+ * alike, so check behaves exactly as it did when it conjoined the
+ * residual as a normal block (both exact). Pattern names in
+ * blocks.txt are informational only; tags are re-derived via
+ * BdecRecognizeAll (authoritative). */
+static void load_result(const char *dir, DdManager *dd, DdNode **F_out,
+                        BdecResult **r_out) {
     char path[BDEC_PATH_MAX];
     join_path(path, sizeof path, dir, "F.dddmp");
     DdNode *F = load_bdd(dd, path);
@@ -245,31 +251,187 @@ static int cmd_check(int argc, char **argv) {
         die("blocks.txt: read failed");
     }
 
-    DdNode *conj = Cudd_ReadOne(dd);
-    Cudd_Ref(conj);
+    BdecResult *r = Bdec_ResultNew(dd);
+    if (!r) { fclose(fp); die("out of memory"); }
     while (fgets(line, sizeof line, fp)) {
+        char pat[32];
+        int phase;
         if (sscanf(line, "%511s", name) != 1) continue; /* blank line */
+        if (sscanf(line, "%511s %31s %d", name, pat, &phase) != 3) {
+            fclose(fp);
+            die("blocks.txt: malformed block line");
+        }
         join_path(path, sizeof path, dir, name);
         DdNode *b = load_bdd(dd, path);
         if (!b) { fclose(fp); die2("cannot load BDD from", path); }
-        DdNode *t = Cudd_bddAnd(dd, conj, b);
-        if (!t) { fclose(fp); die("Cudd_bddAnd failed"); }
-        Cudd_Ref(t);
-        Cudd_RecursiveDeref(dd, conj);
-        Cudd_RecursiveDeref(dd, b);
-        conj = t;
+        int rc = strcmp(name, "residual.dddmp") == 0
+                     ? Bdec_ResultSetResidual(r, b)
+                     : Bdec_ResultAdd(r, b, phase);
+        Cudd_RecursiveDeref(dd, b); /* result holds its own ref */
+        if (rc != 0) { fclose(fp); die("out of memory"); }
     }
     fclose(fp);
+
+    BdecRecognizeAll(dd, r);
+    *F_out = F;
+    *r_out = r;
+}
+
+/* ---------------------------------------------------------------- */
+/* check <outdir>                                                   */
+/* ---------------------------------------------------------------- */
+
+static int cmd_check(int argc, char **argv) {
+    if (argc != 1) die("usage: bdec check <outdir>");
+
+    /* FRESH manager on purpose: catches decompositions that only verify
+     * in the manager state they were produced in */
+    DdManager *dd = Cudd_Init(0, 0, CUDD_UNIQUE_SLOTS, CUDD_CACHE_SLOTS, 0);
+    if (!dd) die("Cudd_Init failed");
+
+    DdNode *F = NULL;
+    BdecResult *r = NULL;
+    load_result(argv[0], dd, &F, &r);
+
+    DdNode *conj = Bdec_Conjoin(r);
+    if (!conj) die("Cudd_bddAnd failed");
 
     int ok = (conj == F);
     printf(ok ? "exact\n" : "MISMATCH\n");
 
     Cudd_RecursiveDeref(dd, conj);
+    Bdec_ResultFree(r);
     Cudd_RecursiveDeref(dd, F);
     int leaked = Cudd_CheckZeroRef(dd);
     if (leaked) fprintf(stderr, "bdec: warning: %d leaked refs\n", leaked);
     Cudd_Quit(dd);
     return ok ? 0 : 2;
+}
+
+/* ---------------------------------------------------------------- */
+/* emit-sva <outdir> -o <file> [-n names.txt]                       */
+/* emit-smt2 <outdir> -o <file>                                     */
+/* ---------------------------------------------------------------- */
+
+/* names.txt: lines "<idx> <name>", idx is a CUDD var index. Returns a
+ * calloc'd array sized Cudd_ReadSize(dd) with strdup'd entries (NULL
+ * where unnamed; duplicates: last entry wins). Dies on malformed
+ * lines or out-of-range indices. */
+static char **load_names(const char *path, DdManager *dd) {
+    int size = Cudd_ReadSize(dd);
+    char **names = calloc(size > 0 ? (size_t)size : 1, sizeof(char *));
+    if (!names) die("out of memory");
+    FILE *fp = fopen(path, "r");
+    if (!fp) die2("cannot open", path);
+    char line[1024];
+    char name[512];
+    while (fgets(line, sizeof line, fp)) {
+        int idx;
+        if (sscanf(line, "%511s", name) != 1) continue; /* blank line */
+        if (sscanf(line, "%d %511s", &idx, name) != 2) {
+            fclose(fp);
+            die2("malformed names line in", path);
+        }
+        if (idx < 0 || idx >= size) {
+            fclose(fp);
+            fprintf(stderr, "bdec: names index %d out of range "
+                    "(manager has %d vars)\n", idx, size);
+            exit(1);
+        }
+        free(names[idx]);
+        names[idx] = strdup(name);
+        if (!names[idx]) { fclose(fp); die("out of memory"); }
+    }
+    fclose(fp);
+    return names;
+}
+
+static void free_names(char **names, int size) {
+    if (!names) return;
+    for (int i = 0; i < size; i++) free(names[i]);
+    free(names);
+}
+
+static int cmd_emit_sva(int argc, char **argv) {
+    const char *dir = NULL, *out = NULL, *names_path = NULL;
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "-o")) {
+            if (++i >= argc) die("-o requires an argument");
+            out = argv[i];
+        } else if (!strcmp(argv[i], "-n")) {
+            if (++i >= argc) die("-n requires an argument");
+            names_path = argv[i];
+        } else if (argv[i][0] == '-') {
+            die2("unknown option", argv[i]);
+        } else if (!dir) {
+            dir = argv[i];
+        } else {
+            die2("unexpected argument", argv[i]);
+        }
+    }
+    if (!dir || !out)
+        die("usage: bdec emit-sva <outdir> -o <file> [-n names.txt]");
+
+    DdManager *dd = Cudd_Init(0, 0, CUDD_UNIQUE_SLOTS, CUDD_CACHE_SLOTS, 0);
+    if (!dd) die("Cudd_Init failed");
+    DdNode *F = NULL;
+    BdecResult *r = NULL;
+    load_result(dir, dd, &F, &r);
+
+    /* names array allocated after load: only then does the manager
+     * know its variable count for index bounds-checking */
+    char **names = names_path ? load_names(names_path, dd) : NULL;
+
+    FILE *fp = fopen(out, "w");
+    if (!fp) die2("cannot write", out);
+    int rc = BdecSvaEmit(dd, r, names, fp);
+    if (fclose(fp) != 0) die2("write failed", out);
+    if (rc != 0) die("emission failed (oversized SOP?)");
+
+    free_names(names, Cudd_ReadSize(dd));
+    Bdec_ResultFree(r);
+    Cudd_RecursiveDeref(dd, F);
+    int leaked = Cudd_CheckZeroRef(dd);
+    if (leaked) fprintf(stderr, "bdec: warning: %d leaked refs\n", leaked);
+    Cudd_Quit(dd);
+    return 0;
+}
+
+static int cmd_emit_smt2(int argc, char **argv) {
+    const char *dir = NULL, *out = NULL;
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "-o")) {
+            if (++i >= argc) die("-o requires an argument");
+            out = argv[i];
+        } else if (argv[i][0] == '-') {
+            die2("unknown option", argv[i]);
+        } else if (!dir) {
+            dir = argv[i];
+        } else {
+            die2("unexpected argument", argv[i]);
+        }
+    }
+    if (!dir || !out)
+        die("usage: bdec emit-smt2 <outdir> -o <file>");
+
+    DdManager *dd = Cudd_Init(0, 0, CUDD_UNIQUE_SLOTS, CUDD_CACHE_SLOTS, 0);
+    if (!dd) die("Cudd_Init failed");
+    DdNode *F = NULL;
+    BdecResult *r = NULL;
+    load_result(dir, dd, &F, &r);
+
+    FILE *fp = fopen(out, "w");
+    if (!fp) die2("cannot write", out);
+    int rc = BdecSmt2EmitCheck(dd, F, r, fp);
+    if (fclose(fp) != 0) die2("write failed", out);
+    if (rc != 0) die("emission failed");
+
+    Bdec_ResultFree(r);
+    Cudd_RecursiveDeref(dd, F);
+    int leaked = Cudd_CheckZeroRef(dd);
+    if (leaked) fprintf(stderr, "bdec: warning: %d leaked refs\n", leaked);
+    Cudd_Quit(dd);
+    return 0;
 }
 
 /* ---------------------------------------------------------------- */
@@ -333,10 +495,13 @@ static int cmd_gen_test(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2) die("usage: bdec <decompose|check|gen-test> ...");
+    if (argc < 2)
+        die("usage: bdec <decompose|check|gen-test|emit-sva|emit-smt2> ...");
     if (!strcmp(argv[1], "decompose")) return cmd_decompose(argc - 2, argv + 2);
     if (!strcmp(argv[1], "check"))     return cmd_check(argc - 2, argv + 2);
     if (!strcmp(argv[1], "gen-test"))  return cmd_gen_test(argc - 2, argv + 2);
+    if (!strcmp(argv[1], "emit-sva"))  return cmd_emit_sva(argc - 2, argv + 2);
+    if (!strcmp(argv[1], "emit-smt2")) return cmd_emit_smt2(argc - 2, argv + 2);
     die("unknown command");
     return 1;
 }

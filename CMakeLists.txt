@@ -61,6 +61,7 @@ function(bdec_test name)
   add_test(NAME ${name} COMMAND ${name})
 endfunction()
 add_test(NAME t_cli COMMAND sh ${CMAKE_SOURCE_DIR}/tests/t_cli.sh $<TARGET_FILE:bdec_cli>)
+add_test(NAME t_cli_emit COMMAND sh ${CMAKE_SOURCE_DIR}/tests/t_cli_emit.sh $<TARGET_FILE:bdec_cli>)
 
 bdec_test(t_smoke)
 bdec_test(t_result)
