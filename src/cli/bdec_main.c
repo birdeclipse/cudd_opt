@@ -1,4 +1,5 @@
-/* bdec CLI: decompose / check / gen-test / emit-sva / emit-smt2.
+/* bdec CLI: decompose / check / gen-test / emit-sva / emit-smt2 /
+ * dump-blif.
  *
  * Artifact layout (outdir, written by decompose):
  *   F.dddmp        canonical re-store of the input BDD (self-contained check)
@@ -440,6 +441,65 @@ static int cmd_emit_smt2(int argc, char **argv) {
 }
 
 /* ---------------------------------------------------------------- */
+/* dump-blif <in.dddmp> -o <out.blif>                               */
+/* ---------------------------------------------------------------- */
+
+/* BLIF inputs are named v<idx> (idx = CUDD var index), matching the
+ * default variable naming of emit-sva (vname in bdec_sva.c), so the
+ * abc-mapped network downstream speaks the same vocabulary as the
+ * other SVA artifacts. With inames==NULL Cudd_DumpBlif would emit
+ * bare integers ("0", "1", ...) -- legal BLIF tokens, but not valid
+ * SVA identifiers once they reach escalate.sva. A complemented root
+ * is fine: Cudd_DumpBlifBody appends an explicit inverter
+ * (".names <node> f0" / "0 1") for it. Output name defaults to f0. */
+static int cmd_dump_blif(int argc, char **argv) {
+    const char *in = NULL, *out = NULL;
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "-o")) {
+            if (++i >= argc) die("-o requires an argument");
+            out = argv[i];
+        } else if (argv[i][0] == '-') {
+            die2("unknown option", argv[i]);
+        } else if (!in) {
+            in = argv[i];
+        } else {
+            die2("unexpected argument", argv[i]);
+        }
+    }
+    if (!in || !out) die("usage: bdec dump-blif <in.dddmp> -o <out.blif>");
+
+    DdManager *dd = Cudd_Init(0, 0, CUDD_UNIQUE_SLOTS, CUDD_CACHE_SLOTS, 0);
+    if (!dd) die("Cudd_Init failed");
+    DdNode *f = load_bdd(dd, in);
+    if (!f) die2("cannot load BDD from", in);
+
+    int size = Cudd_ReadSize(dd);
+    char **inames = calloc(size > 0 ? (size_t)size : 1, sizeof(char *));
+    if (!inames) die("out of memory");
+    for (int i = 0; i < size; i++) {
+        char buf[16];
+        snprintf(buf, sizeof buf, "v%d", i);
+        inames[i] = strdup(buf);
+        if (!inames[i]) die("out of memory");
+    }
+
+    FILE *fp = fopen(out, "w");
+    if (!fp) die2("cannot write", out);
+    DdNode *roots[1] = {f};
+    int rc = Cudd_DumpBlif(dd, 1, roots, (char const *const *)inames, NULL,
+                           (char *)"bdec_residual", fp, 0);
+    if (fclose(fp) != 0) die2("write failed", out);
+    if (rc != 1) die("blif dump failed");
+
+    free_names(inames, size);
+    Cudd_RecursiveDeref(dd, f);
+    int leaked = Cudd_CheckZeroRef(dd);
+    if (leaked) fprintf(stderr, "bdec: warning: %d leaked refs\n", leaked);
+    Cudd_Quit(dd);
+    return 0;
+}
+
+/* ---------------------------------------------------------------- */
 /* gen-test <out.dddmp>                                             */
 /* ---------------------------------------------------------------- */
 
@@ -501,12 +561,14 @@ static int cmd_gen_test(int argc, char **argv) {
 
 int main(int argc, char **argv) {
     if (argc < 2)
-        die("usage: bdec <decompose|check|gen-test|emit-sva|emit-smt2> ...");
+        die("usage: bdec <decompose|check|gen-test|emit-sva|emit-smt2|"
+            "dump-blif> ...");
     if (!strcmp(argv[1], "decompose")) return cmd_decompose(argc - 2, argv + 2);
     if (!strcmp(argv[1], "check"))     return cmd_check(argc - 2, argv + 2);
     if (!strcmp(argv[1], "gen-test"))  return cmd_gen_test(argc - 2, argv + 2);
     if (!strcmp(argv[1], "emit-sva"))  return cmd_emit_sva(argc - 2, argv + 2);
     if (!strcmp(argv[1], "emit-smt2")) return cmd_emit_smt2(argc - 2, argv + 2);
+    if (!strcmp(argv[1], "dump-blif")) return cmd_dump_blif(argc - 2, argv + 2);
     die("unknown command");
     return 1;
 }
