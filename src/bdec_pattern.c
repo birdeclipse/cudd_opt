@@ -78,6 +78,8 @@ BdecPattern BdecRecognize(DdManager *dd, DdNode *f) {
                     t = Cudd_bddOr(dd, lits0[i], lits1[j]);
                     if (!t) continue;
                     Cudd_Ref(t);
+                    /* all 4 OR-of-literal orientations collapse to
+                       IMPL; emitter re-derives signs from the BDD */
                     if (f == t) res = BDEC_PAT_IMPL;
                     Cudd_RecursiveDeref(dd, t);
                 }

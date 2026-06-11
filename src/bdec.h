@@ -33,7 +33,10 @@ void Bdec_DefaultOptions(BdecOptions *o);
 typedef struct {
     DdNode     *bdd;        /* referenced */
     int         phase;      /* 0..3 source phase */
-    BdecPattern pattern;
+    BdecPattern pattern;    /* tag identifies pattern CLASS only;
+                               orientation/polarity (which literal in
+                               IMPL/CONST, parity sign) must be
+                               re-derived from bdd at emission time */
 } BdecConstraint;
 
 typedef struct {
