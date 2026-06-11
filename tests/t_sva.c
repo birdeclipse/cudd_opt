@@ -24,6 +24,24 @@ int main(void) {
     CHECK(strstr(sbuf, "1'b0"));
     CHECK(strstr(sbuf, "!ack"));
 
+    /* over-budget SOP rejection: 12-var XOR chain has 2^11 = 2048
+       disjoint path cubes > BDEC_SVA_MAX_SOP_CUBES; must refuse with an
+       explanatory comment, never a truncated (weaker, unsound) sum.
+       names=NULL: vars 3..11 have no entries in names[3]. */
+    DdNode *big = Cudd_ReadLogicZero(dd); Cudd_Ref(big);
+    for (int i = 0; i < 12; i++) {
+        DdNode *t = Cudd_bddXor(dd, big, Cudd_bddIthVar(dd, i));
+        CHECK(t); Cudd_Ref(t);
+        Cudd_RecursiveDeref(dd, big); big = t;
+    }
+    char obuf[256];
+    FILE *fo = fmemopen(obuf, sizeof(obuf), "w");
+    CHECK(fo != NULL);
+    CHECK(BdecSopPrint(dd, big, NULL, fo) == -1);
+    fclose(fo);
+    CHECK(strstr(obuf, "SOP omitted"));
+    Cudd_RecursiveDeref(dd, big);
+
     /* full emit: EQ + untagged blob + PARITY both polarities + residual */
     BdecResult *r = Bdec_ResultNew(dd);
     CHECK(r != NULL);

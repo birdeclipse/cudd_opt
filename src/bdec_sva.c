@@ -7,9 +7,35 @@ static const char *vname(char *const *names, int idx, char *tmp, size_t sz) {
     return tmp;
 }
 
+/* count path cubes of f, stopping at cap+1; -1 on generator failure */
+static long sop_cube_count(DdManager *dd, DdNode *f, long cap) {
+    DdGen *gen;
+    int *cube;
+    CUDD_VALUE_TYPE val;
+    long count = 0;
+    gen = Cudd_FirstCube(dd, f, &cube, &val);
+    if (gen == NULL) return -1;
+    if (!Cudd_IsGenEmpty(gen)) {
+        do {
+            if (++count > cap) break;
+        } while (Cudd_NextCube(gen, &cube, &val));
+    }
+    Cudd_GenFree(gen);
+    return count;
+}
+
 int BdecSopPrint(DdManager *dd, DdNode *f, char *const *names, FILE *out) {
     if (f == Cudd_ReadOne(dd))       { fputs("1'b1", out); return 0; }
     if (f == Cudd_ReadLogicZero(dd)) { fputs("1'b0", out); return 0; }
+    long count = sop_cube_count(dd, f, BDEC_SVA_MAX_SOP_CUBES);
+    if (count < 0) return -1;
+    if (count > BDEC_SVA_MAX_SOP_CUBES) {
+        /* NEVER emit a truncated SOP — a partial sum is a semantically
+           weaker constraint, unsound as an assumption */
+        fprintf(out, "/* SOP omitted: >%d cubes; decompose further or "
+                     "escalate */", BDEC_SVA_MAX_SOP_CUBES);
+        return -1;
+    }
     DdGen *gen;
     int *cube;
     CUDD_VALUE_TYPE val;
@@ -45,6 +71,8 @@ int BdecSopPrint(DdManager *dd, DdNode *f, char *const *names, FILE *out) {
 /* comma-separated support names of f, in variable-index order */
 static int emit_list(DdManager *dd, DdNode *f, char *const *names, FILE *out) {
     int *idx = NULL;
+    /* Cudd_SupportIndices returns indices sorted ascending (cuddUtil.c
+       indexCompare) — emission order deterministic for golden tests */
     int n = Cudd_SupportIndices(dd, f, &idx);
     if (n < 0) return -1;   /* CUDD_OUT_OF_MEM */
     char tmp[32];
@@ -90,24 +118,39 @@ static int emit_pair(DdManager *dd, DdNode *f, char *const *names,
     return 0;
 }
 
+/* support size of f; -1 on CUDD_OUT_OF_MEM */
+static int support_size(DdManager *dd, DdNode *f) {
+    int *idx = NULL;
+    int n = Cudd_SupportIndices(dd, f, &idx);
+    if (n < 0) return -1;
+    free(idx);
+    return n;
+}
+
 static int emit_expr(DdManager *dd, DdNode *f, BdecPattern pat,
                      char *const *names, FILE *out) {
+    int n;
     switch (pat) {
     case BDEC_PAT_EQ:
         return emit_pair(dd, f, names, "==", out);
     case BDEC_PAT_NEQ:
         return emit_pair(dd, f, names, "!=", out);
     case BDEC_PAT_ONEHOT:
-        fputs("$onehot({", out);
-        if (emit_list(dd, f, names, out) != 0) return -1;
-        fputs("})", out);
-        return 0;
     case BDEC_PAT_ATMOSTONE:
-        fputs("$onehot0({", out);
+        /* empty-aggregate guard: tags make n<1 unreachable, but never
+           let `$onehot({})` / `$onehot0({})` be emitted */
+        n = support_size(dd, f);
+        if (n < 0) return -1;
+        if (n < 1) return BdecSopPrint(dd, f, names, out);
+        fputs(pat == BDEC_PAT_ONEHOT ? "$onehot({" : "$onehot0({", out);
         if (emit_list(dd, f, names, out) != 0) return -1;
         fputs("})", out);
         return 0;
     case BDEC_PAT_PARITY:
+        /* empty-aggregate guard: never emit a degenerate `^{...}` */
+        n = support_size(dd, f);
+        if (n < 0) return -1;
+        if (n < 2) return BdecSopPrint(dd, f, names, out);
         return emit_parity(dd, f, names, out);
     default:    /* CONST / IMPL / DEF / NONE: orientation-safe SOP */
         return BdecSopPrint(dd, f, names, out);
