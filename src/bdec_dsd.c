@@ -15,6 +15,8 @@ DdNode *BdecVarsCube(DdManager *dd, const BdecGraph *g, const int *keep) {
     return cube;
 }
 
+#define BDEC_BOUNDARY_MAX_SUPPORT 256
+
 typedef struct { int perm, idx; } BdecOrdVar;
 
 static int bdec_ordvar_cmp(const void *a, const void *b) {
@@ -28,6 +30,9 @@ int BdecOrderBoundarySplit(DdManager *dd, DdNode *B,
     int n = Cudd_SupportIndices(dd, B, &vars);
     if (n < 0) return -1;   /* CUDD_OUT_OF_MEM */
     if (n < 2) { free(vars); return 0; }
+    /* cost guard: boundary probing is O(n) quantification pairs; huge
+       blocks rely on phase-2 + timeout instead */
+    if (n > BDEC_BOUNDARY_MAX_SUPPORT) { free(vars); return 0; }
 
     BdecOrdVar *ov = malloc((size_t)n * sizeof(BdecOrdVar));
     if (!ov) { free(vars); return -1; }
