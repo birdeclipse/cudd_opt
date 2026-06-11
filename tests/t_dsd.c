@@ -42,6 +42,17 @@ int main(void) {
     Cudd_RecursiveDeref(dd, parts[1]);
     free(parts);
 
+    /* --- Negative path: F = a|b is NOT conjunctively splittable, but a
+       zero-weight graph yields k=2 ({a},{b}); both projections are ONE,
+       so acc==ONE != F and the exactness gate must reject: rc==0 and
+       parts_out untouched. --- */
+    int nvars[2] = {0, 1};
+    double nw[4] = {0};
+    BdecGraph ng = {2, nvars, nw};
+    parts = NULL; nparts = 0;
+    rc = BdecDisjointSplit(dd, f1, &ng, &parts, &nparts);
+    CHECK(rc == 0 && parts == NULL);
+
     /* --- Part 2: real sampled graph. The cube-sampled heuristic may
        merge truly independent blocks (paths traverse both), so either
        no-split (0) or an exact 2-way split is legal; it must never be
