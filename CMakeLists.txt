@@ -1,0 +1,44 @@
+cmake_minimum_required(VERSION 3.20)
+project(cudd_opt C)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+enable_testing()
+include(ExternalProject)
+
+set(CUDD_PREFIX ${CMAKE_BINARY_DIR}/cudd-install)
+file(MAKE_DIRECTORY ${CUDD_PREFIX}/include)
+
+ExternalProject_Add(cudd_ext
+  SOURCE_DIR        ${CMAKE_SOURCE_DIR}/third_party/cudd
+  INSTALL_DIR       ${CUDD_PREFIX}
+  CONFIGURE_COMMAND <SOURCE_DIR>/configure --prefix=<INSTALL_DIR>
+                    --enable-dddmp --enable-static --disable-shared
+                    CFLAGS=-O2
+  BUILD_COMMAND     make -j8
+  INSTALL_COMMAND   make install
+  BUILD_BYPRODUCTS  ${CUDD_PREFIX}/lib/libcudd.a)
+
+add_library(cudd STATIC IMPORTED GLOBAL)
+set_target_properties(cudd PROPERTIES
+  IMPORTED_LOCATION ${CUDD_PREFIX}/lib/libcudd.a
+  INTERFACE_INCLUDE_DIRECTORIES ${CUDD_PREFIX}/include)
+add_dependencies(cudd cudd_ext)
+
+add_library(bdec STATIC
+  src/bdec_result.c src/bdec_peel.c src/bdec_partition.c
+  src/bdec_dsd.c src/bdec_bidec.c src/bdec_decompose.c
+  src/bdec_pattern.c src/bdec_sva.c src/bdec_smt2.c)
+target_include_directories(bdec PUBLIC src)
+target_link_libraries(bdec PUBLIC cudd m)
+
+add_executable(bdec_cli src/cli/bdec_main.c)
+set_target_properties(bdec_cli PROPERTIES OUTPUT_NAME bdec)
+target_link_libraries(bdec_cli PRIVATE bdec)
+
+function(bdec_test name)
+  add_executable(${name} tests/${name}.c)
+  target_include_directories(${name} PRIVATE ${CMAKE_SOURCE_DIR}/tests)
+  target_link_libraries(${name} PRIVATE bdec)
+  add_test(NAME ${name} COMMAND ${name})
+endfunction()
+bdec_test(t_smoke)
