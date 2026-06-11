@@ -19,6 +19,16 @@ F  ≡  C1 ∧ C2 ∧ ... ∧ Ck ∧ R
 - Decomposition is **exact** — the conjunction is equivalent to `F`, verified
   mechanically. No information loss, no over-approximation.
 
+### Motivation
+
+A symbolic simulator accumulates architectural design constraints from
+multi-cycle sequential SVA assumptions; the conjoined constraint BDD grows
+each cycle and eventually blows up CUDD. The simulator hands `bdec` its
+accumulated `DdNode*`; `bdec` finds the relational structure hidden in it.
+How and when the simulator invokes the decomposition (and how it manages
+time-stamped variables) is entirely the caller's concern — `bdec` sees only
+a BDD and its support variables.
+
 ### Downstream uses
 
 1. **Symbolic simulation:** replace one monolithic BDD constraint with a
