@@ -115,7 +115,7 @@ static void write_manifest(const char *outdir, DdManager *dd,
     fprintf(fp, "  \"residual\": %s,\n", r->residual ? "true" : "false");
     fprintf(fp, "  \"constraints\": [\n");
     /* support arrays = CUDD var indices -- same namespace as names.txt
-     * and x<N> in emit-smt2; pattern strings are informational
+     * and v<N> in emit-smt2; pattern strings are informational
      * (decompose-time); emit commands re-derive tags from BDDs */
     for (int i = 0; i < r->n; i++) {
         int *idx = NULL;
@@ -217,7 +217,9 @@ static int cmd_decompose(int argc, char **argv) {
  * alike, so check behaves exactly as it did when it conjoined the
  * residual as a normal block (both exact). Pattern names in
  * blocks.txt are informational only; tags are re-derived via
- * BdecRecognizeAll (authoritative). */
+ * BdecRecognizeAll (authoritative). Finally verifies the loaded
+ * blocks reproduce F, dying with exit 2 otherwise: every consumer
+ * (check and emit alike) gets the same exactness guarantee. */
 static void load_result(const char *dir, DdManager *dd, DdNode **F_out,
                         BdecResult **r_out) {
     char path[BDEC_PATH_MAX];
@@ -277,6 +279,15 @@ static void load_result(const char *dir, DdManager *dd, DdNode **F_out,
     fclose(fp);
 
     BdecRecognizeAll(dd, r);
+
+    /* emit must never trust disk artifacts -- one conjoin + pointer
+     * compare buys the same guarantee check provides */
+    if (!Bdec_Verify(r, F)) {
+        fprintf(stderr, "bdec: artifact verification failed: blocks do not "
+                "reproduce F (tampered or corrupt outdir)\n");
+        exit(2);
+    }
+
     *F_out = F;
     *r_out = r;
 }
@@ -295,21 +306,17 @@ static int cmd_check(int argc, char **argv) {
 
     DdNode *F = NULL;
     BdecResult *r = NULL;
+    /* load_result verifies the conjunction against F and exits 2 on
+     * mismatch; reaching this point means the artifacts are exact */
     load_result(argv[0], dd, &F, &r);
+    printf("exact\n");
 
-    DdNode *conj = Bdec_Conjoin(r);
-    if (!conj) die("Cudd_bddAnd failed");
-
-    int ok = (conj == F);
-    printf(ok ? "exact\n" : "MISMATCH\n");
-
-    Cudd_RecursiveDeref(dd, conj);
     Bdec_ResultFree(r);
     Cudd_RecursiveDeref(dd, F);
     int leaked = Cudd_CheckZeroRef(dd);
     if (leaked) fprintf(stderr, "bdec: warning: %d leaked refs\n", leaked);
     Cudd_Quit(dd);
-    return ok ? 0 : 2;
+    return 0;
 }
 
 /* ---------------------------------------------------------------- */

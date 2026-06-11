@@ -20,7 +20,10 @@ extern "C" {
    a sum-of-products from cube enumeration.
    Returns 0 ok, -1 on failure (also when an expression exceeds the
    cube budget; output then contains an explanatory comment in place
-   of the expression). */
+   of the expression). In-process integrations must treat a -1 return
+   as a hard stop for the affected constraint set -- never fall back
+   to emitting a subset (a partial assumption set is weaker, i.e.
+   unsound). */
 int BdecSvaEmit(DdManager *dd, const BdecResult *r,
                 char *const *names, FILE *out);
 

@@ -1,6 +1,6 @@
 /* SMT-LIB2 equivalence-check emitter.
    Node-wise BDD encoding: one Bool constant per (regular) BDD node,
-   (assert (= nX (ite xI <then> <else>))), CUDD complement edges as
+   (assert (= nX (ite vI <then> <else>))), CUDD complement edges as
    (not nY). Linear in node count — no SOP explosion. Uses only the
    public CUDD API (Cudd_T/Cudd_E/Cudd_NodeReadIndex handle regular
    pointers internally); cuddInt.h is not required. */
@@ -122,7 +122,7 @@ static int emit_nodes(DdManager *dd, DdNode *f, PtrSet *seen, FILE *out) {
         Frame fr = st.v[--st.n];
         if (fr.expanded) {
             fprintf(out, "(declare-const n%p Bool)\n", (void *)fr.reg);
-            fprintf(out, "(assert (= n%p (ite x%u ", (void *)fr.reg,
+            fprintf(out, "(assert (= n%p (ite v%u ", (void *)fr.reg,
                     Cudd_NodeReadIndex(fr.reg));
             emit_ref(dd, Cudd_T(fr.reg), out);
             fputc(' ', out);
@@ -179,7 +179,7 @@ int BdecSmt2EmitCheck(DdManager *dd, DdNode *F, const BdecResult *r,
 
     fputs("(set-logic QF_UF)\n", out);
     for (int i = 0; i < size; i++)
-        if (used[i]) fprintf(out, "(declare-const x%u Bool)\n", (unsigned)i);
+        if (used[i]) fprintf(out, "(declare-const v%u Bool)\n", (unsigned)i);
     free(used);
 
     PtrSet seen;
