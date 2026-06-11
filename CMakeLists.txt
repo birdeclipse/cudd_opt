@@ -60,6 +60,8 @@ function(bdec_test name)
   target_link_libraries(${name} PRIVATE bdec)
   add_test(NAME ${name} COMMAND ${name})
 endfunction()
+add_test(NAME t_cli COMMAND sh ${CMAKE_SOURCE_DIR}/tests/t_cli.sh $<TARGET_FILE:bdec_cli>)
+
 bdec_test(t_smoke)
 bdec_test(t_result)
 bdec_test(t_peel_const)

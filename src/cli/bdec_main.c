@@ -1,1 +1,315 @@
-int main(void) { return 0; }
+/* bdec CLI: decompose / check / gen-test.
+ *
+ * Artifact layout (outdir, written by decompose):
+ *   F.dddmp        canonical re-store of the input BDD (self-contained check)
+ *   c%04d.dddmp    one file per constraint block
+ *   residual.dddmp residual BDD, only if decomposition is inexact
+ *   blocks.txt     machine-readable: one line per block "<file> <pat> <phase>"
+ *   manifest.json  human-readable summary (write-only from C)
+ *
+ * Exit codes: 0 ok / 1 usage-or-io error / 2 not-exact (or check mismatch).
+ */
+#include "bdec.h"
+#include "dddmp.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <errno.h>
+
+#define BDEC_PATH_MAX 4096
+
+static void die(const char *msg) {
+    fprintf(stderr, "bdec: %s\n", msg);
+    exit(1);
+}
+
+static void die2(const char *msg, const char *arg) {
+    fprintf(stderr, "bdec: %s: %s\n", msg, arg);
+    exit(1);
+}
+
+/* dir + "/" + name -> buf; dies on truncation */
+static void join_path(char *buf, size_t sz, const char *dir,
+                      const char *name) {
+    int n = snprintf(buf, sz, "%s/%s", dir, name);
+    if (n < 0 || (size_t)n >= sz) die("path too long");
+}
+
+/* NULL on failure (missing file, parse error); ref'd node on success.
+ * DDDMP_VAR_MATCHIDS keeps stored var ids; dddmp rebuilds nodes via
+ * Cudd_bddIthVar, which auto-creates missing vars in a fresh manager. */
+static DdNode *load_bdd(DdManager *dd, const char *path) {
+    FILE *fp = fopen(path, "r");
+    if (!fp) return NULL;
+    DdNode *f = Dddmp_cuddBddLoad(dd, DDDMP_VAR_MATCHIDS, NULL, NULL, NULL,
+                                  DDDMP_MODE_TEXT, (char *)path, fp);
+    fclose(fp);
+    return f;
+}
+
+/* 0 on success, -1 on failure */
+static int store_bdd(DdManager *dd, DdNode *f, const char *path) {
+    FILE *fp = fopen(path, "w");
+    if (!fp) return -1;
+    int rc = Dddmp_cuddBddStore(dd, NULL, f, NULL, NULL, DDDMP_MODE_TEXT,
+                                DDDMP_VARIDS, (char *)path, fp);
+    if (fclose(fp) != 0) return -1;
+    return rc == DDDMP_SUCCESS ? 0 : -1;
+}
+
+static const char *pat_name(BdecPattern p) {
+    switch (p) {
+        case BDEC_PAT_CONST:     return "const";
+        case BDEC_PAT_EQ:        return "eq";
+        case BDEC_PAT_NEQ:       return "neq";
+        case BDEC_PAT_DEF:       return "def";
+        case BDEC_PAT_PARITY:    return "parity";
+        case BDEC_PAT_ONEHOT:    return "onehot";
+        case BDEC_PAT_ATMOSTONE: return "atmostone";
+        case BDEC_PAT_IMPL:      return "impl";
+        default:                 return "none";
+    }
+}
+
+static int arg_int(const char *opt, const char *s) {
+    char *end;
+    long v = strtol(s, &end, 10);
+    if (*s == '\0' || *end != '\0' || v < 0) die2("bad integer for", opt);
+    return (int)v;
+}
+
+/* ---------------------------------------------------------------- */
+/* decompose <in> -o <outdir> [--max-support N] [--max-shared N]    */
+/*           [--no-pattern] [--timeout-ms N]                        */
+/* ---------------------------------------------------------------- */
+
+static void write_blocks_txt(const char *outdir, const BdecResult *r) {
+    char path[BDEC_PATH_MAX];
+    join_path(path, sizeof path, outdir, "blocks.txt");
+    FILE *fp = fopen(path, "w");
+    if (!fp) die2("cannot write", path);
+    for (int i = 0; i < r->n; i++)
+        fprintf(fp, "c%04d.dddmp %s %d\n", i, pat_name(r->c[i].pattern),
+                r->c[i].phase);
+    if (r->residual) fprintf(fp, "residual.dddmp none 2\n");
+    if (fclose(fp) != 0) die2("write failed", path);
+}
+
+static void write_manifest(const char *outdir, DdManager *dd,
+                           const BdecResult *r) {
+    char path[BDEC_PATH_MAX];
+    join_path(path, sizeof path, outdir, "manifest.json");
+    FILE *fp = fopen(path, "w");
+    if (!fp) die2("cannot write", path);
+    fprintf(fp, "{\n");
+    fprintf(fp, "  \"exact\": %s,\n", r->exact ? "true" : "false");
+    fprintf(fp, "  \"n\": %d,\n", r->n);
+    fprintf(fp, "  \"residual\": %s,\n", r->residual ? "true" : "false");
+    fprintf(fp, "  \"constraints\": [\n");
+    for (int i = 0; i < r->n; i++) {
+        int *idx = NULL;
+        int ns = Cudd_SupportIndices(dd, r->c[i].bdd, &idx);
+        if (ns < 0) die("out of memory computing support");
+        fprintf(fp, "    {\"file\": \"c%04d.dddmp\", \"pattern\": \"%s\", "
+                    "\"phase\": %d, \"support\": [",
+                i, pat_name(r->c[i].pattern), r->c[i].phase);
+        for (int j = 0; j < ns; j++)
+            fprintf(fp, "%s%d", j ? ", " : "", idx[j]);
+        fprintf(fp, "]}%s\n", i + 1 < r->n ? "," : "");
+        free(idx);
+    }
+    fprintf(fp, "  ]\n}\n");
+    if (fclose(fp) != 0) die2("write failed", path);
+}
+
+static int cmd_decompose(int argc, char **argv) {
+    const char *in = NULL, *outdir = NULL;
+    BdecOptions o;
+    Bdec_DefaultOptions(&o);
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "-o")) {
+            if (++i >= argc) die("-o requires an argument");
+            outdir = argv[i];
+        } else if (!strcmp(argv[i], "--max-support")) {
+            if (++i >= argc) die("--max-support requires an argument");
+            o.max_support = arg_int("--max-support", argv[i]);
+        } else if (!strcmp(argv[i], "--max-shared")) {
+            if (++i >= argc) die("--max-shared requires an argument");
+            o.max_shared = arg_int("--max-shared", argv[i]);
+        } else if (!strcmp(argv[i], "--no-pattern")) {
+            o.enable_pattern = 0;
+        } else if (!strcmp(argv[i], "--timeout-ms")) {
+            if (++i >= argc) die("--timeout-ms requires an argument");
+            o.timeout_ms = (unsigned long)arg_int("--timeout-ms", argv[i]);
+        } else if (argv[i][0] == '-') {
+            die2("unknown option", argv[i]);
+        } else if (!in) {
+            in = argv[i];
+        } else {
+            die2("unexpected argument", argv[i]);
+        }
+    }
+    if (!in || !outdir)
+        die("usage: bdec decompose <in.dddmp> -o <outdir> [--max-support N] "
+            "[--max-shared N] [--no-pattern] [--timeout-ms N]");
+
+    /* single-level mkdir: parent must exist (no shell, no mkdir -p) */
+    if (mkdir(outdir, 0777) != 0 && errno != EEXIST)
+        die2("cannot create output dir (parent must exist)", outdir);
+
+    DdManager *dd = Cudd_Init(0, 0, CUDD_UNIQUE_SLOTS, CUDD_CACHE_SLOTS, 0);
+    if (!dd) die("Cudd_Init failed");
+    DdNode *F = load_bdd(dd, in);
+    if (!F) die2("cannot load BDD from", in);
+
+    BdecResult *r = Bdec_Decompose(dd, F, &o);
+    if (!r) die("decomposition failed");
+
+    char path[BDEC_PATH_MAX];
+    join_path(path, sizeof path, outdir, "F.dddmp");
+    if (store_bdd(dd, F, path) != 0) die2("cannot write", path);
+    for (int i = 0; i < r->n; i++) {
+        char name[32];
+        snprintf(name, sizeof name, "c%04d.dddmp", i);
+        join_path(path, sizeof path, outdir, name);
+        if (store_bdd(dd, r->c[i].bdd, path) != 0) die2("cannot write", path);
+    }
+    if (r->residual) {
+        join_path(path, sizeof path, outdir, "residual.dddmp");
+        if (store_bdd(dd, r->residual, path) != 0) die2("cannot write", path);
+    }
+    write_blocks_txt(outdir, r);
+    write_manifest(outdir, dd, r);
+
+    int exact = r->exact;
+    printf("blocks=%d residual=%s exact=%s\n", r->n,
+           r->residual ? "yes" : "no", exact ? "yes" : "no");
+
+    Bdec_ResultFree(r);
+    Cudd_RecursiveDeref(dd, F);
+    int leaked = Cudd_CheckZeroRef(dd);
+    if (leaked) fprintf(stderr, "bdec: warning: %d leaked refs\n", leaked);
+    Cudd_Quit(dd);
+    return exact ? 0 : 2;
+}
+
+/* ---------------------------------------------------------------- */
+/* check <outdir>                                                   */
+/* ---------------------------------------------------------------- */
+
+static int cmd_check(int argc, char **argv) {
+    if (argc != 1) die("usage: bdec check <outdir>");
+    const char *dir = argv[0];
+
+    /* FRESH manager on purpose: catches decompositions that only verify
+     * in the manager state they were produced in */
+    DdManager *dd = Cudd_Init(0, 0, CUDD_UNIQUE_SLOTS, CUDD_CACHE_SLOTS, 0);
+    if (!dd) die("Cudd_Init failed");
+
+    char path[BDEC_PATH_MAX];
+    join_path(path, sizeof path, dir, "F.dddmp");
+    DdNode *F = load_bdd(dd, path);
+    if (!F) die2("cannot load BDD from", path);
+
+    join_path(path, sizeof path, dir, "blocks.txt");
+    FILE *fp = fopen(path, "r");
+    if (!fp) die2("cannot open", path);
+
+    DdNode *conj = Cudd_ReadOne(dd);
+    Cudd_Ref(conj);
+    char line[1024];
+    while (fgets(line, sizeof line, fp)) {
+        char name[512];
+        if (sscanf(line, "%511s", name) != 1) continue; /* blank line */
+        join_path(path, sizeof path, dir, name);
+        DdNode *b = load_bdd(dd, path);
+        if (!b) { fclose(fp); die2("cannot load BDD from", path); }
+        DdNode *t = Cudd_bddAnd(dd, conj, b);
+        if (!t) { fclose(fp); die("Cudd_bddAnd failed"); }
+        Cudd_Ref(t);
+        Cudd_RecursiveDeref(dd, conj);
+        Cudd_RecursiveDeref(dd, b);
+        conj = t;
+    }
+    fclose(fp);
+
+    int ok = (conj == F);
+    printf(ok ? "exact\n" : "MISMATCH\n");
+
+    Cudd_RecursiveDeref(dd, conj);
+    Cudd_RecursiveDeref(dd, F);
+    int leaked = Cudd_CheckZeroRef(dd);
+    if (leaked) fprintf(stderr, "bdec: warning: %d leaked refs\n", leaked);
+    Cudd_Quit(dd);
+    return ok ? 0 : 2;
+}
+
+/* ---------------------------------------------------------------- */
+/* gen-test <out.dddmp>                                             */
+/* ---------------------------------------------------------------- */
+
+/* exactly-one over v[0..n); ref'd (same construction as tests) */
+static DdNode *build_onehot(DdManager *dd, DdNode **v, int n) {
+    DdNode *any = Cudd_ReadLogicZero(dd);
+    Cudd_Ref(any);
+    DdNode *amo = Cudd_ReadOne(dd);
+    Cudd_Ref(amo);
+    for (int i = 0; i < n; i++) {
+        DdNode *t = Cudd_bddOr(dd, any, v[i]);
+        Cudd_Ref(t);
+        Cudd_RecursiveDeref(dd, any);
+        any = t;
+        for (int j = i + 1; j < n; j++) {
+            DdNode *nand = Cudd_bddNand(dd, v[i], v[j]);
+            Cudd_Ref(nand);
+            DdNode *t2 = Cudd_bddAnd(dd, amo, nand);
+            Cudd_Ref(t2);
+            Cudd_RecursiveDeref(dd, amo);
+            Cudd_RecursiveDeref(dd, nand);
+            amo = t2;
+        }
+    }
+    DdNode *res = Cudd_bddAnd(dd, any, amo);
+    Cudd_Ref(res);
+    Cudd_RecursiveDeref(dd, any);
+    Cudd_RecursiveDeref(dd, amo);
+    return res;
+}
+
+static int cmd_gen_test(int argc, char **argv) {
+    if (argc != 1) die("usage: bdec gen-test <out.dddmp>");
+
+    DdManager *dd = Cudd_Init(0, 0, CUDD_UNIQUE_SLOTS, CUDD_CACHE_SLOTS, 0);
+    if (!dd) die("Cudd_Init failed");
+    DdNode *v[6];
+    for (int i = 0; i < 6; i++) v[i] = Cudd_bddIthVar(dd, i);
+
+    /* fixture: onehot(x0..x3) & (x4 <-> x5) */
+    DdNode *oh = build_onehot(dd, v, 4);
+    DdNode *eq = Cudd_bddXnor(dd, v[4], v[5]);
+    if (!eq) die("Cudd_bddXnor failed");
+    Cudd_Ref(eq);
+    DdNode *F = Cudd_bddAnd(dd, oh, eq);
+    if (!F) die("Cudd_bddAnd failed");
+    Cudd_Ref(F);
+    Cudd_RecursiveDeref(dd, oh);
+    Cudd_RecursiveDeref(dd, eq);
+
+    if (store_bdd(dd, F, argv[0]) != 0) die2("cannot write", argv[0]);
+
+    Cudd_RecursiveDeref(dd, F);
+    int leaked = Cudd_CheckZeroRef(dd);
+    if (leaked) fprintf(stderr, "bdec: warning: %d leaked refs\n", leaked);
+    Cudd_Quit(dd);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) die("usage: bdec <decompose|check|gen-test> ...");
+    if (!strcmp(argv[1], "decompose")) return cmd_decompose(argc - 2, argv + 2);
+    if (!strcmp(argv[1], "check"))     return cmd_check(argc - 2, argv + 2);
+    if (!strcmp(argv[1], "gen-test"))  return cmd_gen_test(argc - 2, argv + 2);
+    die("unknown command");
+    return 1;
+}
