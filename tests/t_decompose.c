@@ -35,7 +35,7 @@ int main(void) {
     Cudd_RecursiveDeref(dd, ne); Cudd_RecursiveDeref(dd, im);
 
     BdecOptions o; Bdec_DefaultOptions(&o);
-    o.max_support = 4; o.enable_pattern = 0;   /* patterns: Task 10 */
+    o.max_support = 4; o.enable_pattern = 0;   /* pattern-off path */
     BdecResult *r = Bdec_Decompose(dd, F, &o);
     CHECK(r != NULL);
     CHECK(r->exact == 1);
@@ -48,6 +48,25 @@ int main(void) {
     BdecResult *r2 = Bdec_Decompose(dd, F, NULL);
     CHECK(r2 != NULL && r2->exact == 1);
     CHECK(r2->residual == NULL);
+
+    /* Pattern integration (Task 10): same F, enable_pattern=1.
+       Observed (deterministic): 6 constraints — phase 0 tags at peel
+       time rv CONST, a<->b EQ, c^e NEQ, s0 DEF; the recognizer then
+       tags the two untagged phase-2 boundary-split leaves
+       amo(s1..s3) -> ATMOSTONE and p->q -> IMPL. */
+    BdecOptions op; Bdec_DefaultOptions(&op);
+    op.max_support = 4;            /* enable_pattern defaults to 1 */
+    BdecResult *rp = Bdec_Decompose(dd, F, &op);
+    CHECK(rp != NULL && rp->exact == 1);
+    int cnt[BDEC_PAT_IMPL + 1] = {0};
+    for (int i = 0; i < rp->n; i++) cnt[rp->c[i].pattern]++;
+    CHECK(cnt[BDEC_PAT_CONST] >= 1);
+    CHECK(cnt[BDEC_PAT_EQ] >= 1);
+    CHECK(cnt[BDEC_PAT_NEQ] >= 1);
+    CHECK(cnt[BDEC_PAT_DEF] >= 1);
+    CHECK(cnt[BDEC_PAT_ATMOSTONE] >= 1);   /* from recognizer */
+    CHECK(cnt[BDEC_PAT_IMPL] >= 1);        /* from recognizer */
+    Bdec_ResultFree(rp);
 
     /* Case 2 — full pipeline with residual==NULL through phase 2:
        F2 = ite(A,S,C) & (K<->M) & W. Peel takes W (CONST) and K<->M
