@@ -8,13 +8,29 @@ include(ExternalProject)
 set(CUDD_PREFIX ${CMAKE_BINARY_DIR}/cudd-install)
 file(MAKE_DIRECTORY ${CUDD_PREFIX}/include)
 
+include(ProcessorCount)
+ProcessorCount(NPROC)
+if(NPROC EQUAL 0)
+  set(NPROC 4)
+endif()
+
+# CFLAGS=-O2 is intentional: CUDD stays optimized regardless of our
+# CMAKE_BUILD_TYPE. On macOS, pass the SDK sysroot explicitly: autoconf
+# invokes CC directly, without CMake's implicit -isysroot.
+set(CUDD_CFLAGS "-O2")
+if(CMAKE_OSX_SYSROOT)
+  string(APPEND CUDD_CFLAGS " -isysroot ${CMAKE_OSX_SYSROOT}")
+endif()
+
+# NOTE: ExternalProject does not track submodule source changes; after
+# updating third_party/cudd, wipe build/ to force rebuild.
 ExternalProject_Add(cudd_ext
   SOURCE_DIR        ${CMAKE_SOURCE_DIR}/third_party/cudd
   INSTALL_DIR       ${CUDD_PREFIX}
   CONFIGURE_COMMAND <SOURCE_DIR>/configure --prefix=<INSTALL_DIR>
                     --enable-dddmp --enable-static --disable-shared
-                    CFLAGS=-O2
-  BUILD_COMMAND     make -j8
+                    CC=${CMAKE_C_COMPILER} "CFLAGS=${CUDD_CFLAGS}"
+  BUILD_COMMAND     make -j${NPROC}
   INSTALL_COMMAND   make install
   BUILD_BYPRODUCTS  ${CUDD_PREFIX}/lib/libcudd.a)
 

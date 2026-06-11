@@ -6,6 +6,7 @@ int main(void) {
     CHECK(dd != NULL);
     DdNode *x = Cudd_bddIthVar(dd, 0), *y = Cudd_bddIthVar(dd, 1);
     DdNode *f = Cudd_bddAnd(dd, x, y);
+    CHECK(f != NULL);
     Cudd_Ref(f);
     CHECK(Cudd_bddLeq(dd, f, x));   /* x&y => x */
     Cudd_RecursiveDeref(dd, f);
