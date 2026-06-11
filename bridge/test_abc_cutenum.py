@@ -5,8 +5,8 @@ Runs without abc: exercises parse_blif / cube_to_expr / render_sva on a
 hand-written abc-style mapped BLIF fixture."""
 import unittest
 
-from abc_cutenum import (BlifError, cube_to_expr, logical_lines, parse_blif,
-                         render_sva)
+from abc_cutenum import (BlifError, cec_equivalent, cube_to_expr,
+                         logical_lines, parse_blif, render_sva)
 
 MAPPED = """\
 # Benchmark "bdec_residual" written by ABC
@@ -78,6 +78,25 @@ class TestCubeToExpr(unittest.TestCase):
     def test_bad_cube_char_rejected(self):
         with self.assertRaises(BlifError):
             cube_to_expr(["a"], [["x", "1"]])
+
+
+class TestCecEquivalent(unittest.TestCase):
+    def test_equivalent(self):
+        self.assertTrue(cec_equivalent("Networks are equivalent.\n"))
+
+    def test_equivalent_with_abc_banner(self):
+        self.assertTrue(cec_equivalent(
+            'ABC command line "cec a.blif b.blif".\n'
+            "Networks are equivalent.  Time =     0.01 sec\n"))
+
+    def test_not_equivalent(self):
+        self.assertFalse(cec_equivalent("Networks are NOT EQUIVALENT.\n"))
+
+    def test_garbage_output(self):
+        self.assertFalse(cec_equivalent("Error: cannot read file.\n"))
+
+    def test_empty_output(self):
+        self.assertFalse(cec_equivalent(""))
 
 
 class TestRenderSva(unittest.TestCase):

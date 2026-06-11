@@ -2,7 +2,8 @@
 """Escalate a bdec residual through abc LUT mapping.
 
 Pipeline: residual.dddmp -> (bdec dump-blif) -> abc 'if -K <K>' -> mapped
-BLIF -> parse .names -> emit aux-var SVA definitions + root assumption.
+BLIF -> abc 'cec' equivalence gate (raw vs mapped) -> parse .names ->
+emit aux-var SVA definitions + root assumption.
 
 Every LUT becomes an aux definition "wire t = lut(inputs);"; the root is
 forced TRUE with "assume property (root);". The constraint set
@@ -13,8 +14,7 @@ same vocabulary as emit-sva defaults).
 
 Limitations (v1): only on-set covers are accepted (abc writes on-set
 covers for mapped networks); a cover row with output column '0' aborts
-with a clear error. Tested against hand-written fixtures only -- abc is
-not installed on the development machine.
+with a clear error.
 
 Usage: abc_cutenum.py <outdir> [--bdec bdec] [--abc abc] [-K 6]
 Writes <outdir>/escalate.sva. Exit 0 ok, 1 failure, 2 prerequisites
@@ -104,6 +104,13 @@ def cube_to_expr(inputs, cubes) -> str:
     return " | ".join(terms)
 
 
+def cec_equivalent(output: str) -> bool:
+    """Parse abc 'cec' stdout; True iff equivalence was proven. abc
+    prints "Networks are equivalent." on success and "Networks are NOT
+    EQUIVALENT." (or an error) otherwise."""
+    return "Networks are equivalent" in output
+
+
 def render_sva(outputs, blocks, k: int) -> str:
     """Render aux-var wire definitions plus the root assumption."""
     if len(outputs) != 1:
@@ -163,6 +170,15 @@ def main() -> int:
         if not mapped.exists():
             print("abc_cutenum: abc exited 0 but wrote no mapped BLIF",
                   file=sys.stderr)
+            return 1
+        # equivalence gate -- mapping must be verified, not trusted:
+        # a silent abc miscompile would otherwise corrupt escalate.sva
+        cec = subprocess.run([args.abc, "-c", f"cec {raw} {mapped}"],
+                             capture_output=True, text=True, check=False)
+        if cec.returncode != 0 or not cec_equivalent(cec.stdout):
+            print("abc_cutenum: cec gate failed -- mapped network not "
+                  f"proven equivalent to residual:\n{cec.stdout}"
+                  f"{cec.stderr}", file=sys.stderr)
             return 1
         try:
             outputs, blocks = parse_blif(mapped.read_text())
