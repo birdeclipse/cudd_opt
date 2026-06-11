@@ -113,12 +113,13 @@ int BdecPeelEquivalences(DdManager *dd, DdNode **F, BdecResult *r) {
 /* Test whether support var xi is functionally determined by F, i.e.
    F|x=0 ∧ F|x=1 == 0 (no assignment of the remaining vars admits both
    x values). If so, F ≡ (∃x.F) ∧ (x <-> g) for any Skolem g in
-   [F|x=1, ¬F|x=0]; minimize g's support with LI-compaction of F|x=1
-   over the care set ∃x.F = F|x=1 ∨ F|x=0. On hit stores ref'd *gp
-   (Skolem) and *carep (= ∃x.F, the reduced F) and returns 1; returns
-   0 if not determined, -1 on CUDD failure (nothing stored). */
+   [F|x=1, ¬F|x=0]. On hit stores ref'd *f1p (= F|x=1) and *carep
+   (= ∃x.F = F|x=1 ∨ F|x=0, the reduced F) and returns 1; returns 0 if
+   not determined, -1 on CUDD failure (nothing stored). The expensive
+   Skolem compaction is deferred to the caller, which runs it once for
+   the winning candidate only. */
 static int PeelTryDetermined(DdManager *dd, DdNode *F, int xi,
-                             DdNode **gp, DdNode **carep) {
+                             DdNode **f1p, DdNode **carep) {
     DdNode *x = Cudd_bddIthVar(dd, xi);
     DdNode *f1 = Cudd_Cofactor(dd, F, x);
     if (!f1) return -1;
@@ -144,15 +145,8 @@ static int PeelTryDetermined(DdManager *dd, DdNode *F, int xi,
         return -1;
     }
     Cudd_Ref(care);
-    DdNode *g = Cudd_bddLICompaction(dd, f1, care);
-    if (!g) {
-        Cudd_RecursiveDeref(dd, f1); Cudd_RecursiveDeref(dd, f0);
-        Cudd_RecursiveDeref(dd, care);
-        return -1;
-    }
-    Cudd_Ref(g);
-    Cudd_RecursiveDeref(dd, f1); Cudd_RecursiveDeref(dd, f0);
-    *gp = g; *carep = care;
+    Cudd_RecursiveDeref(dd, f0);
+    *f1p = f1; *carep = care;
     return 1;
 }
 
@@ -163,47 +157,60 @@ int BdecPeelDetermined(DdManager *dd, DdNode **F, BdecResult *r) {
         int *sup = NULL;
         int n = Cudd_SupportIndices(dd, *F, &sup);
         if (n < 0) return -1;
-        /* Scan all determined candidates; keep the one whose Skolem has
-           the smallest support, then rescan (peeling changes
-           determinedness of the remaining vars). */
+        /* Scan all determined candidates; keep the one with the
+           smallest care-set support as a cheap PROXY for the Skolem's
+           support (smallest-support-first intent), then rescan
+           (peeling changes determinedness of the remaining vars).
+           The expensive LICompaction runs exactly once per peel
+           round, on the winner only — not once per candidate. */
         int best_xi = -1, best_sz = 0;
-        DdNode *best_g = NULL, *best_care = NULL;
+        DdNode *best_f1 = NULL, *best_care = NULL;
         for (int i = 0; i < n; i++) {
-            DdNode *g, *care;
-            int hit = PeelTryDetermined(dd, *F, sup[i], &g, &care);
+            DdNode *f1, *care;
+            int hit = PeelTryDetermined(dd, *F, sup[i], &f1, &care);
             if (hit < 0) {
-                if (best_g) {
-                    Cudd_RecursiveDeref(dd, best_g);
+                if (best_f1) {
+                    Cudd_RecursiveDeref(dd, best_f1);
                     Cudd_RecursiveDeref(dd, best_care);
                 }
                 free(sup);
                 return -1;
             }
             if (!hit) continue;
-            int sz = Cudd_SupportSize(dd, g);
+            int sz = Cudd_SupportSize(dd, care);
             if (best_xi < 0 || sz < best_sz) {
-                if (best_g) {
-                    Cudd_RecursiveDeref(dd, best_g);
+                if (best_f1) {
+                    Cudd_RecursiveDeref(dd, best_f1);
                     Cudd_RecursiveDeref(dd, best_care);
                 }
                 best_xi = sup[i]; best_sz = sz;
-                best_g = g; best_care = care;
+                best_f1 = f1; best_care = care;
             } else {
-                Cudd_RecursiveDeref(dd, g);
+                Cudd_RecursiveDeref(dd, f1);
                 Cudd_RecursiveDeref(dd, care);
             }
         }
         free(sup);
         if (best_xi < 0) continue;          /* no candidate: fixpoint */
+        DdNode *g = Cudd_bddLICompaction(dd, best_f1, best_care);
+        if (!g) {
+            Cudd_RecursiveDeref(dd, best_f1);
+            Cudd_RecursiveDeref(dd, best_care);
+            return -1;
+        }
+        Cudd_Ref(g);
+        Cudd_RecursiveDeref(dd, best_f1);
         DdNode *x = Cudd_bddIthVar(dd, best_xi);
-        DdNode *defc = Cudd_bddXnor(dd, x, best_g);
+        DdNode *defc = Cudd_bddXnor(dd, x, g);
         if (!defc) {
-            Cudd_RecursiveDeref(dd, best_g);
+            Cudd_RecursiveDeref(dd, g);
             Cudd_RecursiveDeref(dd, best_care);
             return -1;
         }
         Cudd_Ref(defc);
-        Cudd_RecursiveDeref(dd, best_g);
+        Cudd_RecursiveDeref(dd, g);
+        /* phase-0 DEF constraints are exempt from max_support leaf
+           bound by design (exact cheap win; support = {x} ∪ support(g)) */
         if (Bdec_ResultAdd(r, defc, 0) != 0) {
             Cudd_RecursiveDeref(dd, defc);
             Cudd_RecursiveDeref(dd, best_care);
