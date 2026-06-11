@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 project(cudd_opt C)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 enable_testing()
 include(ExternalProject)
 
@@ -24,12 +25,14 @@ endif()
 
 # NOTE: ExternalProject does not track submodule source changes; after
 # updating third_party/cudd, wipe build/ to force rebuild.
+# No LDFLAGS/--host propagation: cross-compilation is out of scope.
 ExternalProject_Add(cudd_ext
   SOURCE_DIR        ${CMAKE_SOURCE_DIR}/third_party/cudd
   INSTALL_DIR       ${CUDD_PREFIX}
   CONFIGURE_COMMAND <SOURCE_DIR>/configure --prefix=<INSTALL_DIR>
                     --enable-dddmp --enable-static --disable-shared
                     CC=${CMAKE_C_COMPILER} "CFLAGS=${CUDD_CFLAGS}"
+                    AR=${CMAKE_AR} RANLIB=${CMAKE_RANLIB}
   BUILD_COMMAND     make -j${NPROC}
   INSTALL_COMMAND   make install
   BUILD_BYPRODUCTS  ${CUDD_PREFIX}/lib/libcudd.a)
