@@ -42,6 +42,14 @@ int Bdec_ResultAdd(BdecResult *r, DdNode *f, int phase) {
     return 0;
 }
 
+int Bdec_ResultSetResidual(BdecResult *r, DdNode *f) {
+    if (f) Cudd_Ref(f);
+    if (r->residual) Cudd_RecursiveDeref(r->dd, r->residual);
+    r->residual = f;
+    r->exact = 0;
+    return 0;
+}
+
 DdNode *Bdec_Conjoin(BdecResult *r) {
     DdManager *dd = r->dd;
     DdNode *acc = Cudd_ReadOne(dd);

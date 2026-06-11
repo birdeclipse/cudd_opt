@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include "cudd.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef enum {
     BDEC_PAT_NONE = 0,
     BDEC_PAT_CONST,      /* forced literal            */
@@ -36,16 +40,26 @@ typedef struct {
     DdManager      *dd;
     BdecConstraint *c;
     int             n, cap;
-    DdNode         *residual;   /* referenced, NULL if none */
+    DdNode         *residual;   /* referenced, NULL if none; set via
+                                   Bdec_ResultSetResidual, never assign
+                                   directly */
     int             exact;      /* set by Bdec_Verify */
 } BdecResult;
 
 BdecResult *Bdec_ResultNew(DdManager *dd);
 void        Bdec_ResultFree(BdecResult *r);
-int         Bdec_ResultAdd(BdecResult *r, DdNode *f, int phase); /* refs f; 0 ok */
+/* refs f internally; caller's own reference (if any) remains caller's to
+   release; 0 ok */
+int         Bdec_ResultAdd(BdecResult *r, DdNode *f, int phase);
+/* refs f, derefs old residual, clears exact; f may be NULL to clear */
+int         Bdec_ResultSetResidual(BdecResult *r, DdNode *f);
 DdNode     *Bdec_Conjoin(BdecResult *r);   /* ref'd AND of all c[] and residual */
 int         Bdec_Verify(BdecResult *r, DdNode *F); /* sets+returns r->exact */
 
 BdecResult *Bdec_Decompose(DdManager *dd, DdNode *F, const BdecOptions *o);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
