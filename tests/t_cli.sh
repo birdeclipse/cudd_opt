@@ -15,14 +15,27 @@ $BDEC decompose $OUT/F.dddmp -o $OUT/d --max-support 4
 test -f $OUT/d/manifest.json
 test -f $OUT/d/blocks.txt
 test -f $OUT/d/F.dddmp
+head -1 $OUT/d/blocks.txt | grep -q '^# count=' || {
+  echo "FAIL: blocks.txt missing count header"; exit 1; }
 $BDEC check $OUT/d
-# check must FAIL on corrupted decomposition: remove one block line
-head -1 $OUT/d/blocks.txt > $OUT/d/blocks_truncated.txt
-mv $OUT/d/blocks.txt $OUT/d/blocks_full.txt
-mv $OUT/d/blocks_truncated.txt $OUT/d/blocks.txt
-if $BDEC check $OUT/d 2>/dev/null; then
-  echo "FAIL: check passed on truncated decomposition"; exit 1
+cp $OUT/d/blocks.txt $OUT/d/blocks_full.txt
+
+# tamper 1: drop last block line, keep stale header -> count mismatch (exit 1)
+sed '$d' $OUT/d/blocks_full.txt > $OUT/d/blocks.txt
+rc=0; $BDEC check $OUT/d 2>/dev/null || rc=$?
+if [ "$rc" -ne 1 ]; then
+  echo "FAIL: expected exit 1 on count mismatch, got $rc"; exit 1
 fi
-mv $OUT/d/blocks_full.txt $OUT/d/blocks.txt
+
+# tamper 2: truncate to one block but fix up the header -> count guard
+# passes, conjunction check itself catches it (exit 2)
+printf '# count=1\n' > $OUT/d/blocks.txt
+sed -n '2p' $OUT/d/blocks_full.txt >> $OUT/d/blocks.txt
+rc=0; $BDEC check $OUT/d 2>/dev/null || rc=$?
+if [ "$rc" -ne 2 ]; then
+  echo "FAIL: expected exit 2 on truncated conjunction, got $rc"; exit 1
+fi
+
+cp $OUT/d/blocks_full.txt $OUT/d/blocks.txt
 $BDEC check $OUT/d
 echo ok

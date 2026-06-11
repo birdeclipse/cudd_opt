@@ -89,6 +89,9 @@ static void write_blocks_txt(const char *outdir, const BdecResult *r) {
     join_path(path, sizeof path, outdir, "blocks.txt");
     FILE *fp = fopen(path, "w");
     if (!fp) die2("cannot write", path);
+    /* header: number of block lines that follow (constraints + residual);
+     * check uses it as a tamper/corruption guard */
+    fprintf(fp, "# count=%d\n", r->n + (r->residual ? 1 : 0));
     for (int i = 0; i < r->n; i++)
         fprintf(fp, "c%04d.dddmp %s %d\n", i, pat_name(r->c[i].pattern),
                 r->c[i].phase);
@@ -216,11 +219,35 @@ static int cmd_check(int argc, char **argv) {
     FILE *fp = fopen(path, "r");
     if (!fp) die2("cannot open", path);
 
+    /* tamper/corruption guard -- count must match: an added or removed
+     * block line could otherwise shrink an inexact conjunction exactly
+     * onto F. Old-format files (no header) are rejected. */
+    char line[1024];
+    int expected = -1;
+    if (!fgets(line, sizeof line, fp) ||
+        sscanf(line, "# count=%d", &expected) != 1 || expected < 0) {
+        fclose(fp);
+        die("blocks.txt: missing or malformed '# count=' header");
+    }
+    int actual = 0;
+    char name[512];
+    while (fgets(line, sizeof line, fp))
+        if (sscanf(line, "%511s", name) == 1) actual++;
+    if (actual != expected) {
+        fclose(fp);
+        fprintf(stderr, "bdec: blocks.txt: header count=%d but found %d "
+                "block lines\n", expected, actual);
+        exit(1);
+    }
+    rewind(fp);
+    if (!fgets(line, sizeof line, fp)) { /* re-skip header */
+        fclose(fp);
+        die("blocks.txt: read failed");
+    }
+
     DdNode *conj = Cudd_ReadOne(dd);
     Cudd_Ref(conj);
-    char line[1024];
     while (fgets(line, sizeof line, fp)) {
-        char name[512];
         if (sscanf(line, "%511s", name) != 1) continue; /* blank line */
         join_path(path, sizeof path, dir, name);
         DdNode *b = load_bdd(dd, path);
