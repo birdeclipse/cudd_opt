@@ -113,6 +113,9 @@ static void write_manifest(const char *outdir, DdManager *dd,
     fprintf(fp, "  \"n\": %d,\n", r->n);
     fprintf(fp, "  \"residual\": %s,\n", r->residual ? "true" : "false");
     fprintf(fp, "  \"constraints\": [\n");
+    /* support arrays = CUDD var indices -- same namespace as names.txt
+     * and x<N> in emit-smt2; pattern strings are informational
+     * (decompose-time); emit commands re-derive tags from BDDs */
     for (int i = 0; i < r->n; i++) {
         int *idx = NULL;
         int ns = Cudd_SupportIndices(dd, r->c[i].bdd, &idx);
@@ -370,7 +373,9 @@ static int cmd_emit_sva(int argc, char **argv) {
         }
     }
     if (!dir || !out)
-        die("usage: bdec emit-sva <outdir> -o <file> [-n names.txt]");
+        die("usage: bdec emit-sva <outdir> -o <file> [-n names.txt]\n"
+            "      names.txt lines '<idx> <name>' map CUDD var indices "
+            "to names");
 
     DdManager *dd = Cudd_Init(0, 0, CUDD_UNIQUE_SLOTS, CUDD_CACHE_SLOTS, 0);
     if (!dd) die("Cudd_Init failed");
