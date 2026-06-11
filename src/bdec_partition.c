@@ -9,6 +9,10 @@ BdecGraph *BdecGraphBuild(DdManager *dd, DdNode *F, int max_cubes) {
     size_t nn = (size_t)g->n * (size_t)g->n;
     g->w = calloc(nn ? nn : 1, sizeof(double));
     if (!g->w) { free(g->vars); free(g); return NULL; }
+    if (g->n == 0) return g;   /* constant F: no edges possible */
+
+    int *nd = malloc((size_t)g->n * sizeof(int));   /* non-dash positions */
+    if (!nd) { BdecGraphFree(g); return NULL; }
 
     DdGen *gen;
     int *cube;
@@ -20,12 +24,13 @@ BdecGraph *BdecGraphBuild(DdManager *dd, DdNode *F, int max_cubes) {
            must not be called on it (cf. Cudd_ForeachCube). */
         if (!Cudd_IsGenEmpty(gen)) {
             do {
-                for (int i = 0; i < g->n; i++) {
-                    if (cube[g->vars[i]] == 2) continue;
-                    for (int j = i + 1; j < g->n; j++) {
-                        if (cube[g->vars[j]] == 2) continue;
-                        g->w[i * g->n + j] += 1.0;
-                        g->w[j * g->n + i] += 1.0;
+                int ndn = 0;
+                for (int i = 0; i < g->n; i++)
+                    if (cube[g->vars[i]] != 2) nd[ndn++] = i;
+                for (int a = 0; a < ndn; a++) {
+                    for (int b = a + 1; b < ndn; b++) {
+                        g->w[(size_t)nd[a] * (size_t)g->n + nd[b]] += 1.0;
+                        g->w[(size_t)nd[b] * (size_t)g->n + nd[a]] += 1.0;
                     }
                 }
                 if (++seen >= max_cubes) break;
@@ -33,6 +38,7 @@ BdecGraph *BdecGraphBuild(DdManager *dd, DdNode *F, int max_cubes) {
         }
         Cudd_GenFree(gen);
     }
+    free(nd);
     return g;
 }
 
@@ -55,7 +61,7 @@ int BdecGraphComponents(const BdecGraph *g, const int *active, int *comp) {
             int u = stack[--top];
             for (int v = 0; v < g->n; v++) {
                 if (!active[v] || comp[v] != -1) continue;
-                if (g->w[u * g->n + v] > 0.0) {
+                if (g->w[(size_t)u * (size_t)g->n + v] > 0.0) {
                     comp[v] = k; stack[top++] = v;
                 }
             }
@@ -72,7 +78,7 @@ int BdecGraphPickCutVar(const BdecGraph *g, const int *active) {
         if (!active[i]) continue;
         double d = 0.0;
         for (int j = 0; j < g->n; j++)
-            if (active[j]) d += g->w[i * g->n + j];
+            if (active[j]) d += g->w[(size_t)i * (size_t)g->n + j];
         if (d > bestd) { bestd = d; best = i; }
     }
     return best;
