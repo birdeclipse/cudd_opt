@@ -42,6 +42,40 @@ int main(void) {
     fclose(out3);
     CHECK(strstr(buf3, "(check-sat)"));
 
+    /* large BDD: union of 40 hash-spread minterms over 12 vars. Forces
+       the emitter's visited-set past its initial capacity (grow at >128
+       entries); the DagSize CHECK keeps the case honest if the BDD ever
+       collapses below the threshold. */
+    DdNode *big = Cudd_ReadLogicZero(dd); Cudd_Ref(big);
+    for (unsigned j = 0; j < 40; j++) {
+        unsigned bits = (j * 2654435761u) >> 20;    /* top 12 bits */
+        DdNode *m = Cudd_ReadOne(dd); Cudd_Ref(m);
+        for (int i = 0; i < 12; i++) {
+            DdNode *v = Cudd_bddIthVar(dd, i);
+            DdNode *t = Cudd_bddAnd(dd, m, (bits >> i) & 1 ? v : Cudd_Not(v));
+            CHECK(t); Cudd_Ref(t);
+            Cudd_RecursiveDeref(dd, m); m = t;
+        }
+        DdNode *t = Cudd_bddOr(dd, big, m); CHECK(t); Cudd_Ref(t);
+        Cudd_RecursiveDeref(dd, big); Cudd_RecursiveDeref(dd, m);
+        big = t;
+    }
+    CHECK(Cudd_DagSize(big) > 128);
+    BdecResult *r4 = Bdec_ResultNew(dd);
+    CHECK(r4 != NULL);
+    CHECK(Bdec_ResultAdd(r4, big, 2) == 0);
+    size_t bigsz = 1 << 18;
+    char *bigbuf = malloc(bigsz);
+    CHECK(bigbuf != NULL);
+    FILE *out4 = fmemopen(bigbuf, bigsz, "w");
+    CHECK(out4 != NULL);
+    CHECK(BdecSmt2EmitCheck(dd, big, r4, out4) == 0);
+    fclose(out4);
+    CHECK(strstr(bigbuf, "(check-sat)"));
+    free(bigbuf);
+    Bdec_ResultFree(r4);
+    Cudd_RecursiveDeref(dd, big);
+
     /* end-to-end z3 run intentionally left to Task 14's gated shell
        test; this unit test must not depend on a solver being on PATH */
 

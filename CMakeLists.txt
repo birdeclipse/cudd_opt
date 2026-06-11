@@ -63,6 +63,7 @@ endfunction()
 add_test(NAME t_cli COMMAND sh ${CMAKE_SOURCE_DIR}/tests/t_cli.sh $<TARGET_FILE:bdec_cli>)
 add_test(NAME t_cli_emit COMMAND sh ${CMAKE_SOURCE_DIR}/tests/t_cli_emit.sh $<TARGET_FILE:bdec_cli>)
 add_test(NAME t_escalate COMMAND sh ${CMAKE_SOURCE_DIR}/tests/t_escalate.sh $<TARGET_FILE:bdec_cli> ${CMAKE_SOURCE_DIR}/bridge)
+add_test(NAME t_golden COMMAND sh ${CMAKE_SOURCE_DIR}/tests/t_golden.sh $<TARGET_FILE:bdec_cli> ${CMAKE_SOURCE_DIR}/tests/golden/expected.sva)
 
 # abc_cutenum BLIF-parsing unit tests run without abc; need only python3
 find_package(Python3 QUIET COMPONENTS Interpreter)
@@ -84,3 +85,4 @@ bdec_test(t_decompose)
 bdec_test(t_pattern)
 bdec_test(t_sva)
 bdec_test(t_smt2)
+bdec_test(t_fuzz)

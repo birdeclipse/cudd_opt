@@ -54,12 +54,14 @@ int main(void) {
     DdNode *p3 = Cudd_bddXor(dd, p2, c); CHECK(p3); Cudd_Ref(p3);
     CHECK(Bdec_ResultAdd(r, p3, 2) == 0);           /* odd parity: ^{...} */
     CHECK(Bdec_ResultAdd(r, Cudd_Not(p3), 2) == 0); /* even: !(^{...}) */
+    CHECK(Bdec_ResultAdd(r, p2, 2) == 0);           /* a^b: NEQ -> != */
     DdNode *res_blob = Cudd_bddOr(dd, a, c); CHECK(res_blob); Cudd_Ref(res_blob);
     CHECK(Bdec_ResultSetResidual(r, res_blob) == 0);
     BdecRecognizeAll(dd, r);
     CHECK(r->c[0].pattern == BDEC_PAT_EQ);
     CHECK(r->c[2].pattern == BDEC_PAT_PARITY);
     CHECK(r->c[3].pattern == BDEC_PAT_PARITY);
+    CHECK(r->c[4].pattern == BDEC_PAT_NEQ);
 
     char buf[4096];
     FILE *out = fmemopen(buf, sizeof(buf), "w");
@@ -68,6 +70,7 @@ int main(void) {
     fclose(out);
 
     CHECK(strstr(buf, "assume property (req == ack);"));
+    CHECK(strstr(buf, "assume property (req != ack);"));
     /* full-string forms: "^{...}" alone would also match inside
        "!(^{...})", so anchor each on "assume property (" */
     CHECK(strstr(buf, "assume property (^{req, ack, busy});"));

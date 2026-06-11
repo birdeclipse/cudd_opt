@@ -1,0 +1,3 @@
+assume property (v4 == v5);
+assume property ((!v0 && !v1 && !v2 && v3) | (!v0 && !v1 && v2) | (!v0 && v1) | (v0 && !v1 && !v2 && !v3));
+assume property ($onehot0({v1, v2, v3}));

@@ -82,10 +82,31 @@ int main(void) {
         CHECK(Cudd_SupportSize(dd, r4->c[i].bdd) <= o4.max_support);
     Cudd_RecursiveDeref(dd, oh1); Cudd_RecursiveDeref(dd, oh2);
 
+    /* Case 5 — phase-2 inexact-cut rejection: F5 = (a&s)|(c^e), sampled
+       with max_cubes=1. Whichever cube comes first leaves >=1 var
+       dashed (no single BDD path of a disjunction sets all 4 vars
+       first), so cutting the top-degree var disconnects the active
+       graph (k>=2) — but the ∃-projections of a disjunction over-
+       approximate, so the grow loop must REJECT each inexact cut and
+       keep growing until max_shared, landing all of F5 in residual,
+       still exact. */
+    DdNode *e5 = Cudd_bddIthVar(dd, 3);
+    DdNode *as5 = Cudd_bddAnd(dd, a, s); CHECK(as5); Cudd_Ref(as5);
+    DdNode *ce5 = Cudd_bddXor(dd, c, e5); CHECK(ce5); Cudd_Ref(ce5);
+    DdNode *F5 = Cudd_bddOr(dd, as5, ce5); CHECK(F5); Cudd_Ref(F5);
+    Cudd_RecursiveDeref(dd, as5); Cudd_RecursiveDeref(dd, ce5);
+    BdecOptions o5; Bdec_DefaultOptions(&o5);
+    o5.max_support = 2; o5.max_cubes = 1;   /* default max_shared */
+    BdecResult *r5 = Bdec_ResultNew(dd);
+    CHECK(BdecBidecompose(dd, F5, r5, &o5, 0) == 0);
+    CHECK(r5->n == 0 && r5->residual == F5);
+    CHECK(Bdec_Verify(r5, F5) == 1);
+
     Bdec_ResultFree(r); Bdec_ResultFree(r2); Bdec_ResultFree(r3);
-    Bdec_ResultFree(r4);
+    Bdec_ResultFree(r4); Bdec_ResultFree(r5);
     Cudd_RecursiveDeref(dd, F); Cudd_RecursiveDeref(dd, P);
     Cudd_RecursiveDeref(dd, M); Cudd_RecursiveDeref(dd, F4);
+    Cudd_RecursiveDeref(dd, F5);
     CHECK(Cudd_CheckZeroRef(dd) == 0);
     Cudd_Quit(dd);
     printf("ok\n");

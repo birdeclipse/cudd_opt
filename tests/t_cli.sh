@@ -10,8 +10,10 @@ if $BDEC decompose /nonexistent.dddmp -o $OUT/d 2>/dev/null; then
 fi
 
 # gen-test writes fixture: onehot(x0..x3) & (x4<->x5)
+# --max-shared 4 is the default and --timeout-ms 60000 never fires here:
+# both only exercise option plumbing (incl. CUDD time-limit set/unset)
 $BDEC gen-test $OUT/F.dddmp
-$BDEC decompose $OUT/F.dddmp -o $OUT/d --max-support 4
+$BDEC decompose $OUT/F.dddmp -o $OUT/d --max-support 4 --max-shared 4 --timeout-ms 60000
 test -f $OUT/d/manifest.json
 test -f $OUT/d/blocks.txt
 test -f $OUT/d/F.dddmp
