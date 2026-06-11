@@ -110,9 +110,129 @@ int BdecPeelEquivalences(DdManager *dd, DdNode **F, BdecResult *r) {
     }
     return count;
 }
-int BdecPeelDetermined(DdManager *dd, DdNode **F, BdecResult *r) {
-    (void)dd; (void)F; (void)r; return 0;
+/* Test whether support var xi is functionally determined by F, i.e.
+   F|x=0 ∧ F|x=1 == 0 (no assignment of the remaining vars admits both
+   x values). If so, F ≡ (∃x.F) ∧ (x <-> g) for any Skolem g in
+   [F|x=1, ¬F|x=0]; minimize g's support with LI-compaction of F|x=1
+   over the care set ∃x.F = F|x=1 ∨ F|x=0. On hit stores ref'd *gp
+   (Skolem) and *carep (= ∃x.F, the reduced F) and returns 1; returns
+   0 if not determined, -1 on CUDD failure (nothing stored). */
+static int PeelTryDetermined(DdManager *dd, DdNode *F, int xi,
+                             DdNode **gp, DdNode **carep) {
+    DdNode *x = Cudd_bddIthVar(dd, xi);
+    DdNode *f1 = Cudd_Cofactor(dd, F, x);
+    if (!f1) return -1;
+    Cudd_Ref(f1);
+    DdNode *f0 = Cudd_Cofactor(dd, F, Cudd_Not(x));
+    if (!f0) { Cudd_RecursiveDeref(dd, f1); return -1; }
+    Cudd_Ref(f0);
+    DdNode *both = Cudd_bddAnd(dd, f1, f0);
+    if (!both) {
+        Cudd_RecursiveDeref(dd, f1); Cudd_RecursiveDeref(dd, f0);
+        return -1;
+    }
+    Cudd_Ref(both);
+    int det = (both == Cudd_ReadLogicZero(dd));
+    Cudd_RecursiveDeref(dd, both);
+    if (!det) {
+        Cudd_RecursiveDeref(dd, f1); Cudd_RecursiveDeref(dd, f0);
+        return 0;
+    }
+    DdNode *care = Cudd_bddOr(dd, f1, f0);
+    if (!care) {
+        Cudd_RecursiveDeref(dd, f1); Cudd_RecursiveDeref(dd, f0);
+        return -1;
+    }
+    Cudd_Ref(care);
+    DdNode *g = Cudd_bddLICompaction(dd, f1, care);
+    if (!g) {
+        Cudd_RecursiveDeref(dd, f1); Cudd_RecursiveDeref(dd, f0);
+        Cudd_RecursiveDeref(dd, care);
+        return -1;
+    }
+    Cudd_Ref(g);
+    Cudd_RecursiveDeref(dd, f1); Cudd_RecursiveDeref(dd, f0);
+    *gp = g; *carep = care;
+    return 1;
 }
+
+int BdecPeelDetermined(DdManager *dd, DdNode **F, BdecResult *r) {
+    int count = 0, changed = 1;
+    while (changed) {
+        changed = 0;
+        int *sup = NULL;
+        int n = Cudd_SupportIndices(dd, *F, &sup);
+        if (n < 0) return -1;
+        /* Scan all determined candidates; keep the one whose Skolem has
+           the smallest support, then rescan (peeling changes
+           determinedness of the remaining vars). */
+        int best_xi = -1, best_sz = 0;
+        DdNode *best_g = NULL, *best_care = NULL;
+        for (int i = 0; i < n; i++) {
+            DdNode *g, *care;
+            int hit = PeelTryDetermined(dd, *F, sup[i], &g, &care);
+            if (hit < 0) {
+                if (best_g) {
+                    Cudd_RecursiveDeref(dd, best_g);
+                    Cudd_RecursiveDeref(dd, best_care);
+                }
+                free(sup);
+                return -1;
+            }
+            if (!hit) continue;
+            int sz = Cudd_SupportSize(dd, g);
+            if (best_xi < 0 || sz < best_sz) {
+                if (best_g) {
+                    Cudd_RecursiveDeref(dd, best_g);
+                    Cudd_RecursiveDeref(dd, best_care);
+                }
+                best_xi = sup[i]; best_sz = sz;
+                best_g = g; best_care = care;
+            } else {
+                Cudd_RecursiveDeref(dd, g);
+                Cudd_RecursiveDeref(dd, care);
+            }
+        }
+        free(sup);
+        if (best_xi < 0) continue;          /* no candidate: fixpoint */
+        DdNode *x = Cudd_bddIthVar(dd, best_xi);
+        DdNode *defc = Cudd_bddXnor(dd, x, best_g);
+        if (!defc) {
+            Cudd_RecursiveDeref(dd, best_g);
+            Cudd_RecursiveDeref(dd, best_care);
+            return -1;
+        }
+        Cudd_Ref(defc);
+        Cudd_RecursiveDeref(dd, best_g);
+        if (Bdec_ResultAdd(r, defc, 0) != 0) {
+            Cudd_RecursiveDeref(dd, defc);
+            Cudd_RecursiveDeref(dd, best_care);
+            return -1;
+        }
+        r->c[r->n - 1].pattern = BDEC_PAT_DEF;
+        Cudd_RecursiveDeref(dd, defc);      /* Add took its own ref */
+        Cudd_RecursiveDeref(dd, *F);
+        *F = best_care;                     /* already ref'd; = ∃x.F */
+        count++; changed = 1;
+    }
+    return count;
+}
+
 int BdecPeelFixpoint(DdManager *dd, DdNode **F, BdecResult *r) {
-    (void)dd; (void)F; (void)r; return 0;
+    /* Equivalences before determined: x<->y pairs surface as cheap EQ
+       constraints, not degenerate Skolem defs. A determined peel can
+       expose new constants, hence the outer loop. */
+    int total = 0;
+    for (;;) {
+        int ch = 0, k;
+        if ((k = BdecPeelConstants(dd, F, r)) < 0) return -1;
+        ch += k;
+        if ((k = BdecPeelEquivalences(dd, F, r)) < 0) return -1;
+        ch += k;
+        if ((k = BdecPeelDetermined(dd, F, r)) < 0) return -1;
+        ch += k;
+        if (!ch) break;
+        total += ch;
+    }
+    return total;
 }
